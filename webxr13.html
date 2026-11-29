@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Day 3 - Native Hand Grabbing</title>
+    <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+  </head>
+  <body>
+    <a-scene webxr="optionalFeatures: hand-tracking;">
+      
+      <!-- Environment & Tabletop -->
+      <a-sky color="#1d3557"></a-sky>
+      <a-plane position="0 0 -2" rotation="-90 0 0" width="6" height="6" color="#457b9d"></a-plane>
+      
+      <!-- Notice: The table is NOT grabbable so you don't accidentally pick up the furniture! -->
+      <a-box position="0 0.75 -0.5" width="1.2" height="0.05" depth="0.6" color="#a8dadc"></a-box>
+
+      <!-- Left & Right Hands: Add grab controls to BOTH hands -->
+      <a-entity 
+        id="leftHand" 
+        hand-tracking-controls="hand: left; modelStyle: mesh; modelColor: #f1faee;"
+        hand-tracking-grab-controls="hand: left;">
+      </a-entity>
+
+      <a-entity 
+        id="rightHand" 
+        hand-tracking-controls="hand: right; modelStyle: mesh; modelColor: #f1faee;"
+        hand-tracking-grab-controls="hand: right;">
+      </a-entity>
+
+      <!-- Object 1: Red Cube (Completed Example) -->
+      <a-box 
+        position="-0.25 0.85 -0.45" 
+        width="0.1" height="0.1" depth="0.1" 
+        color="#e63946"
+        obb-collider
+        grabbable>
+      </a-box>
+
+      <!-- Object 2: Gold Sphere (Complete the missing components) -->
+      <a-sphere 
+        position="0 0.85 -0.45" 
+        radius="0.06" 
+        color="#ffb703"
+        obb-collider
+        grabbable>
+      </a-sphere>
+
+      <!-- Object 3: Green Cylinder (Complete the missing components) -->
+      <a-cylinder 
+        position="0.25 0.86 -0.45" 
+        radius="0.045" height="0.14" 
+        color="#2a9d8f"
+        obb-collider
+        grabbable>
+      </a-cylinder>
+
+    </a-scene>
+  </body>
+</html>
