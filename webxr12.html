@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Day 2 - Air-Draw Sculptor</title>
+    <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+    <script>
+      AFRAME.registerComponent('air-draw', {
+        schema: {
+          color: { type: 'color', default: '#00f5d4' },
+          radius: { type: 'number', default: 0.015 }
+        },
+
+        init: function () {
+          this.isPinching = false;
+
+          // 1. Start drawing when thumb and index finger touch
+          this.el.addEventListener('pinchstarted', (evt) => {
+            this.isPinching = true;
+            this.spawnDot(evt.detail.position);
+          });
+
+          // 2. Keep spawning spheres while pinching and moving
+          this.el.addEventListener('pinchmoved', (evt) => {
+            if (!this.isPinching) return;
+            this.spawnDot(evt.detail.position);
+          });
+
+          // 3. Stop drawing when fingers open
+          this.el.addEventListener('pinchended', () => {
+            this.isPinching = false;
+          });
+        },
+
+        spawnDot: function (pos) {
+          const dot = document.createElement('a-sphere');
+          dot.setAttribute('radius', this.data.radius);
+          dot.setAttribute('color', this.data.color);
+          dot.setAttribute('position', `${pos.x} ${pos.y} ${pos.z}`);
+          dot.setAttribute('material', 'shader: flat');
+          
+          // Append to the SCENE (not this.el) so paint stays in world space
+          this.el.sceneEl.appendChild(dot);
+        }
+      });
+    </script>
+  </head>
+  <body>
+    <a-scene webxr="optionalFeatures: hand-tracking;">
+      <a-sky color="#121212"></a-sky>
+      <a-plane position="0 0 -2" rotation="-90 0 0" width="6" height="6" color="#22223b"></a-plane>
+
+      <!-- Left Hand: Thick Brush -->
+      <a-entity 
+        id="leftHand" 
+        hand-tracking-controls="hand: left; modelStyle: mesh; modelColor: #ff006e;"
+        air-draw="color: #ff006e; radius: 0.025;">
+      </a-entity>
+
+      <!-- Right Hand: Fine Brush -->
+      <a-entity 
+        id="rightHand" 
+        hand-tracking-controls="hand: right; modelStyle: mesh; modelColor: #00f5d4;"
+        air-draw="color: #00f5d4; radius: 0.012;">
+      </a-entity>
+    </a-scene>
+  </body>
+</html>
