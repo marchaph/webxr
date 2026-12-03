@@ -22,7 +22,7 @@
     </script>
   </head>
   <body>
-    <a-scene webxr="optionalFeatures: hand-tracking;" physics="gravity: -1.8; debug: false;">
+    <a-scene webxr="optionalFeatures: hand-tracking;" physics="gravity: -9.8; debug: false;">
       
       <a-sky color="#1d3557"></a-sky>
       
@@ -41,7 +41,7 @@
         width="0.1" height="0.1" depth="0.1" 
         color="#e63946"
         obb-collider grabbable hold-physics
-        dynamic-body="mass: 5;">
+        dynamic-body="mass: 1;">
       </a-box>
 
       <a-sphere 
