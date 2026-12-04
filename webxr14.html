@@ -11,19 +11,31 @@
       // Helper component: Pauses gravity while an object is pinched in your hand
      AFRAME.registerComponent('hold-physics', {
   init: function () {
-    // Capture the original mass (defaults to 1 if not specified)
     const bodyAttr = this.el.getAttribute('dynamic-body');
-    const mass = (bodyAttr && bodyAttr.mass) ? bodyAttr.mass : 1;
+    this.mass = (bodyAttr && bodyAttr.mass) ? bodyAttr.mass : 1;
 
-    this.el.addEventListener('grab-start', () => {
-      // Destroy the physics body so gravity doesn't pull it away while holding
+    this.onGrabStart = () => {
       this.el.removeAttribute('dynamic-body');
-    });
+    };
 
-    this.el.addEventListener('grab-end', () => {
-      // Recreate the physics body at the object's new released position
-      this.el.setAttribute('dynamic-body', { mass: mass });
-    });
+    this.onGrabEnd = () => {
+      // 1. Sync Three.js object3D transform to A-Frame HTML attributes
+      const pos = this.el.object3D.position;
+      const rot = this.el.object3D.rotation;
+      this.el.setAttribute('position', { x: pos.x, y: pos.y, z: pos.z });
+      this.el.setAttribute('rotation', {
+        x: THREE.MathUtils.radToDeg(rot.x),
+        y: THREE.MathUtils.radToDeg(rot.y),
+        z: THREE.MathUtils.radToDeg(rot.z)
+      });
+
+      // 2. Recreate the physics body at the synced release position
+      this.el.setAttribute('dynamic-body', { mass: this.mass });
+    };
+
+    // A-Frame 1.6.0 native hand-tracking-grab-controls events
+    this.el.addEventListener('grabstarted', this.onGrabStart);
+    this.el.addEventListener('grabended', this.onGrabEnd);
   }
 });
     </script>
@@ -31,7 +43,7 @@
   <body>
     <a-scene webxr="optionalFeatures: hand-tracking;" physics="gravity: -9.8; debug: false;">
       
-      <a-sky color="#1d3557"></a-sky>
+      <a-sky color="#00ff55"></a-sky>
       
       <!-- Floor & Table: Must be IMMOVABLE so objects land on them -->
       <a-plane position="0 0 -2" rotation="-90 0 0" width="6" height="6" color="#ff7b9d" static-body></a-plane>
