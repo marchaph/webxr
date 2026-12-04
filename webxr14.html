@@ -9,41 +9,54 @@
     
     <script>
       // Helper component: Pauses gravity while an object is pinched in your hand
-     AFRAME.registerComponent('hold-physics', {
-  init: function () {
-    const bodyAttr = this.el.getAttribute('dynamic-body');
-    this.mass = (bodyAttr && bodyAttr.mass) ? bodyAttr.mass : 1;
+    <script>
+  AFRAME.registerComponent('hold-physics', {
+    init: function () {
+      this.grabbedEl = null;
 
-    this.onGrabStart = () => {
-      this.el.removeAttribute('dynamic-body');
-    };
-
-    this.onGrabEnd = () => {
-      // 1. Sync Three.js object3D transform to A-Frame HTML attributes
-      const pos = this.el.object3D.position;
-      const rot = this.el.object3D.rotation;
-      this.el.setAttribute('position', { x: pos.x, y: pos.y, z: pos.z });
-      this.el.setAttribute('rotation', {
-        x: THREE.MathUtils.radToDeg(rot.x),
-        y: THREE.MathUtils.radToDeg(rot.y),
-        z: THREE.MathUtils.radToDeg(rot.z)
+      // Listen on the scene so grabstarted/grabended from either hand are caught
+      this.el.sceneEl.addEventListener('grabstarted', (evt) => {
+        const target = evt.detail.grabbed || evt.target;
+        if (target && target.body) {
+          this.grabbedEl = target;
+          // Disable physics collision response while held in hand
+          target.body.collisionResponse = false;
+        }
       });
 
-      // 2. Recreate the physics body at the synced release position
-      this.el.setAttribute('dynamic-body', { mass: this.mass });
-    };
+      this.el.sceneEl.addEventListener('grabended', (evt) => {
+        const target = evt.detail.grabbed || evt.target;
+        if (target && target.body) {
+          // Final sync of physics body to the exact release position & rotation
+          target.body.position.copy(target.object3D.position);
+          target.body.quaternion.copy(target.object3D.quaternion);
+          // Reset accumulated gravity velocity so it starts falling from rest
+          target.body.velocity.set(0, 0, 0);
+          target.body.angularVelocity.set(0, 0, 0);
+          target.body.collisionResponse = true;
+          target.body.wakeUp();
+        }
+        this.grabbedEl = null;
+      });
+    },
 
-    // A-Frame 1.6.0 native hand-tracking-grab-controls events
-    this.el.addEventListener('grabstarted', this.onGrabStart);
-    this.el.addEventListener('grabended', this.onGrabEnd);
-  }
-});
+    tick: function () {
+      // Every frame while held, keep the CANNON body glued to the hand-moved mesh
+      if (this.grabbedEl && this.grabbedEl.body) {
+        this.grabbedEl.body.position.copy(this.grabbedEl.object3D.position);
+        this.grabbedEl.body.quaternion.copy(this.grabbedEl.object3D.quaternion);
+        this.grabbedEl.body.velocity.set(0, 0, 0);
+        this.grabbedEl.body.angularVelocity.set(0, 0, 0);
+      }
+    }
+  });
+</script>
     </script>
   </head>
   <body>
     <a-scene webxr="optionalFeatures: hand-tracking;" physics="gravity: -9.8; debug: false;">
       
-      <a-sky color="#00ff55"></a-sky>
+      <a-sky color="#ff0055"></a-sky>
       
       <!-- Floor & Table: Must be IMMOVABLE so objects land on them -->
       <a-plane position="0 0 -2" rotation="-90 0 0" width="6" height="6" color="#ff7b9d" static-body></a-plane>
