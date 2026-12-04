@@ -9,16 +9,23 @@
     
     <script>
       // Helper component: Pauses gravity while an object is pinched in your hand
-      AFRAME.registerComponent('hold-physics', {
-        init: function () {
-          this.el.addEventListener('grab-start', () => {
-            this.el.setAttribute('dynamic-body', 'type', 'kinematic');
-          });
-          this.el.addEventListener('grab-end', () => {
-            this.el.setAttribute('dynamic-body', 'type', 'dynamic');
-          });
-        }
-      });
+     AFRAME.registerComponent('hold-physics', {
+  init: function () {
+    // Capture the original mass (defaults to 1 if not specified)
+    const bodyAttr = this.el.getAttribute('dynamic-body');
+    const mass = (bodyAttr && bodyAttr.mass) ? bodyAttr.mass : 1;
+
+    this.el.addEventListener('grab-start', () => {
+      // Destroy the physics body so gravity doesn't pull it away while holding
+      this.el.removeAttribute('dynamic-body');
+    });
+
+    this.el.addEventListener('grab-end', () => {
+      // Recreate the physics body at the object's new released position
+      this.el.setAttribute('dynamic-body', { mass: mass });
+    });
+  }
+});
     </script>
   </head>
   <body>
