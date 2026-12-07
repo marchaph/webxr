@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Project 1.5 - Steady-Hand Tower Builder</title>
+    <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/c-frame/aframe-physics-system@v4.2.2/dist/aframe-physics-system.min.js"></script>
+    
+    <script>
+      // Pauses gravity while pinched so blocks don't fight your fingers
+      AFRAME.registerComponent('hold-physics', {
+        init: function () {
+          this.el.addEventListener('grab-start', () => {
+            this.el.setAttribute('dynamic-body', 'type', 'kinematic');
+          });
+          this.el.addEventListener('grab-end', () => {
+            // Reset any residual spin/velocity before re-enabling gravity
+            if (this.el.body) {
+              this.el.body.velocity.set(0, 0, 0);
+              this.el.body.angularVelocity.set(0, 0, 0);
+            }
+            this.el.setAttribute('dynamic-body', 'type', 'dynamic');
+          });
+        }
+      });
+    </script>
+  </head>
+  <body>
+    <!-- Low restitution (0.05) prevents blocks from bouncing off each other -->
+    <a-scene webxr="optionalFeatures: hand-tracking;" physics="gravity: -9.8; restitution: 0.05; debug: false;">
+      
+      <!-- Environment & Lighting -->
+      <a-sky color="#14213d"></a-sky>
+      <a-plane position="0 0 -2" rotation="-90 0 0" width="8" height="8" color="#2b2d42" static-body></a-plane>
+      
+      <!-- Supply Table (Left/Center-Left) -->
+      <a-box position="-0.35 0.72 -0.5" width="0.55" height="0.05" depth="0.55" color="#8d99ae" static-body></a-box>
+
+      <!-- Target Build Pedestal (Right/Center-Right) -->
+      <a-box position="0.30 0.72 -0.5" width="0.45" height="0.05" depth="0.45" color="#fca311" static-body></a-box>
+      <a-text value="BUILD TOWER HERE" position="0.30 0.82 -0.7" align="center" width="1.2" color="#fca311"></a-text>
+
+      <!-- Left & Right Hands -->
+      <a-entity id="leftHand" hand-tracking-controls="hand: left; modelStyle: mesh; modelColor: #edf2f4;" hand-tracking-grab-controls="hand: left;"></a-entity>
+      <a-entity id="rightHand" hand-tracking-controls="hand: right; modelStyle: mesh; modelColor: #edf2f4;" hand-tracking-grab-controls="hand: right;"></a-entity>
+
+      <!-- Starter Blocks on Supply Table (Expand to 6+ total blocks!) -->
+      <a-box position="-0.45 0.85 -0.45" width="0.12" height="0.08" depth="0.12" color="#e63946"
+             obb-collider grabbable hold-physics dynamic-body="mass: 1.5; linearDamping: 0.2; angularDamping: 0.3;"></a-box>
+
+      <a-box position="-0.25 0.85 -0.45" width="0.12" height="0.08" depth="0.12" color="#457b9d"
+             obb-collider grabbable hold-physics dynamic-body="mass: 1.5; linearDamping: 0.2; angularDamping: 0.3;"></a-box>
+
+      <a-box position="-0.35 0.85 -0.60" width="0.18" height="0.05" depth="0.06" color="#2a9d8f"
+             obb-collider grabbable hold-physics dynamic-body="mass: 1.0; linearDamping: 0.2; angularDamping: 0.3;"></a-box>
+
+      <!-- TODO: Add at least 3 to 5 more stackable blocks below! -->
+      <a-box position="-0.55 0.85 -0.45" width="0.12" height="0.08" depth="0.12" color="#e63946"
+             obb-collider grabbable hold-physics dynamic-body="mass: 1.5; linearDamping: 0.2; angularDamping: 0.3;"></a-box>
+
+      <a-box position="-0.65 0.85 -0.45" width="0.12" height="0.08" depth="0.12" color="#457b9d"
+             obb-collider grabbable hold-physics dynamic-body="mass: 1.5; linearDamping: 0.2; angularDamping: 0.3;"></a-box>
+
+      <a-box position="-0.75 0.85 -0.60" width="0.18" height="0.05" depth="0.06" color="#2a9d8f"
+             obb-collider grabbable hold-physics dynamic-body="mass: 1.0; linearDamping: 0.2; angularDamping: 0.3;"></a-box>
+    </a-scene>
+  </body>
+</html>
