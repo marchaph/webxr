@@ -5,8 +5,50 @@
     <title>Project 1.5 - Steady-Hand Tower Builder</title>
     <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
     <script src="https://cdn.jsdelivr.net/gh/c-frame/aframe-physics-system@v4.2.2/dist/aframe-physics-system.min.js"></script>
-    
+
     <script>
+      AFRAME.registerComponent('hold-physics', {
+        init: function () {
+          this.isGrabbed = false;
+
+          // Check both hands every frame to see if this entity is currently grabbed
+          this.leftHand = document.querySelector('#leftHand');
+          this.rightHand = document.querySelector('#rightHand');
+        },
+
+        tick: function () {
+          if (!this.el.body) return;
+
+          const leftGrab = this.leftHand?.components['hand-tracking-grab-controls']?.grabbedEl;
+          const rightGrab = this.rightHand?.components['hand-tracking-grab-controls']?.grabbedEl;
+          const currentlyGrabbed = (leftGrab === this.el || rightGrab === this.el);
+
+          // Transition: Just Grabbed
+          if (currentlyGrabbed && !this.isGrabbed) {
+            this.isGrabbed = true;
+            // CANNON.Body.KINEMATIC = 2 -> Physics system copies FROM object3D TO body!
+            this.el.body.type = CANNON.Body.KINEMATIC;
+            this.el.body.velocity.set(0, 0, 0);
+            this.el.body.angularVelocity.set(0, 0, 0);
+          }
+
+          // Transition: Just Released
+          if (!currentlyGrabbed && this.isGrabbed) {
+            this.isGrabbed = false;
+            // Sync final hand transform into CANNON body
+            this.el.body.position.copy(this.el.object3D.position);
+            this.el.body.quaternion.copy(this.el.object3D.quaternion);
+            this.el.body.velocity.set(0, 0, 0);
+            this.el.body.angularVelocity.set(0, 0, 0);
+
+            // CANNON.Body.DYNAMIC = 1 -> Gravity takes over from current position!
+            this.el.body.type = CANNON.Body.DYNAMIC;
+            this.el.body.wakeUp();
+          }
+        }
+      });
+    </script>
+    <!-- <script>
       // Pauses gravity while pinched so blocks don't fight your fingers
       AFRAME.registerComponent('hold-physics', {
         init: function () {
@@ -23,7 +65,7 @@
           });
         }
       });
-    </script>
+    </script> -->
   </head>
   <body>
     <!-- Low restitution (0.05) prevents blocks from bouncing off each other -->
