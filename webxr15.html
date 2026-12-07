@@ -48,24 +48,6 @@
         }
       });
     </script>
-    <!-- <script>
-      // Pauses gravity while pinched so blocks don't fight your fingers
-      AFRAME.registerComponent('hold-physics', {
-        init: function () {
-          this.el.addEventListener('grab-start', () => {
-            this.el.setAttribute('dynamic-body', 'type', 'kinematic');
-          });
-          this.el.addEventListener('grab-end', () => {
-            // Reset any residual spin/velocity before re-enabling gravity
-            if (this.el.body) {
-              this.el.body.velocity.set(0, 0, 0);
-              this.el.body.angularVelocity.set(0, 0, 0);
-            }
-            this.el.setAttribute('dynamic-body', 'type', 'dynamic');
-          });
-        }
-      });
-    </script> -->
   </head>
   <body>
     <!-- Low restitution (0.05) prevents blocks from bouncing off each other -->
