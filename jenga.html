@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Project 1.5 - Steady-Hand Tower Builder</title>
+    <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/c-frame/aframe-physics-system@v4.2.2/dist/aframe-physics-system.min.js"></script>
+
+    <script>
+      // 1. Directly tune Cannon.js contact solver for small (5cm - 18cm) blocks
+      AFRAME.registerComponent('physics-tune', {
+        init: function () {
+          this.el.addEventListener('physics-started', () => {
+            const world = this.el.systems.physics.driver.world;
+            world.allowSleep = true;
+            world.quatNormalizeFast = false;
+            world.quatNormalizeSkip = 0;
+
+            // High friction, zero bounce, and softer contact stiffness for small-scale blocks
+            // (Default 1e7 stiffness causes centimeter-scale boxes to micro-bounce and skate off each other)
+            const cm = world.defaultContactMaterial;
+            cm.friction = 1.0;
+            cm.restitution = 0.0;
+            cm.contactEquationStiffness = 5e4;
+            cm.contactEquationRelaxation = 4;
+            cm.frictionEquationStiffness = 1e6;
+            cm.frictionEquationRelaxation = 3;
+          });
+        }
+      });
+
+      // 2. Clean Kinematic <-> Dynamic handoff without overlap pops or release drift
+      AFRAME.registerComponent('hold-physics', {
+        init: function () {
+          this.isGrabbed = false;
+          this.originalMass = 1.5;
+          this.leftHand = document.querySelector('#leftHand');
+          this.rightHand = document.querySelector('#rightHand');
+
+          this.el.addEventListener('body-loaded', () => {
+            const body = this.el.body;
+            this.originalMass = body.mass || 1.5;
+            body.allowSleep = true;
+            body.sleepSpeedLimit = 0.25;
+            body.sleepTimeLimit = 0.3;
+          });
+        },
+
+        tick: function () {
+          const body = this.el.body;
+          if (!body) return;
+
+          const leftGrab = this.leftHand?.components['hand-tracking-grab-controls']?.grabbedEl;
+          const rightGrab = this.rightHand?.components['hand-tracking-grab-controls']?.grabbedEl;
+          const currentlyGrabbed = (leftGrab === this.el || rightGrab === this.el);
+
+          // Transition: Just Grabbed
+          if (currentlyGrabbed && !this.isGrabbed) {
+            this.isGrabbed = true;
+            body.wakeUp();
+            body.type = CANNON.Body.KINEMATIC;
+            body.velocity.set(0, 0, 0);
+            body.angularVelocity.set(0, 0, 0);
+            body.force.set(0, 0, 0);
+            body.torque.set(0, 0, 0);
+          }
+
+          // Transition: Just Released
+          if (!currentlyGrabbed && this.isGrabbed) {
+            this.isGrabbed = false;
+
+            // Sync final hand transform, adding a tiny 2mm Y offset to prevent
+            // overlap de-penetration explosions if the user pushed the block into another block
+            const pos = this.el.object3D.position;
+            body.position.set(pos.x, pos.y + 0.002, pos.z);
+            body.quaternion.copy(this.el.object3D.quaternion);
+
+            // Clear all residual velocity and forces
+            body.velocity.set(0, 0, 0);
+            body.angularVelocity.set(0, 0, 0);
+            body.force.set(0, 0, 0);
+            body.torque.set(0, 0, 0);
+
+            // Restore DYNAMIC body and explicit mass
+            body.type = CANNON.Body.DYNAMIC;
+            body.mass = this.originalMass;
+            body.updateMassProperties();
+            body.wakeUp();
+          }
+
+          // Kill tiny lateral micro-slides when the block is ungrabbed and nearly stationary
+          if (!this.isGrabbed && body.type === CANNON.Body.DYNAMIC && body.sleepState === CANNON.Body.AWAKE) {
+            const horizSpeed = Math.hypot(body.velocity.x, body.velocity.z);
+            if (horizSpeed < 0.08 && Math.abs(body.velocity.y) < 0.05) {
+              body.velocity.x *= 0.5;
+              body.velocity.z *= 0.5;
+              body.angularVelocity.scale(0.5, body.angularVelocity);
+            }
+          }
+        }
+      });
+    </script>
+  </head>
+  <body>
+    <a-scene
+      physics-tune
+      webxr="optionalFeatures: hand-tracking;"
+      physics="gravity: -9.8; friction: 1.0; restitution: 0.0; iterations: 25; allowSleep: true; debug: false;"
+    >
+      <!-- Environment & Lighting -->
+      <a-sky color="#14213d"></a-sky>
+      <a-plane position="0 0 -2" rotation="-90 0 0" width="8" height="8" color="#2b2d42" static-body></a-plane>
+
+      <!-- Supply Table (Left/Center-Left) -->
+      <a-box position="-0.35 0.72 -0.5" width="0.55" height="0.05" depth="0.55" color="#8d99ae" static-body></a-box>
+
+      <!-- Target Build Pedestal (Right/Center-Right) -->
+      <a-box position="0.30 0.72 -0.5" width="0.45" height="0.05" depth="0.45" color="#fca311" static-body></a-box>
+      <a-text value="BUILD TOWER HERE" position="0.30 0.82 -0.7" align="center" width="1.2" color="#fca311"></a-text>
+
+      <!-- Left & Right Hands -->
+      <a-entity
+        id="leftHand"
+        hand-tracking-controls="hand: left; modelStyle: mesh; modelColor: #edf2f4;"
+        hand-tracking-grab-controls="hand: left;"
+      ></a-entity>
+      <a-entity
+        id="rightHand"
+        hand-tracking-controls="hand: right; modelStyle: mesh; modelColor: #edf2f4;"
+        hand-tracking-grab-controls="hand: right;"
+      ></a-entity>
+
+      <!-- Front Row of Blocks on Supply Table -->
+      <a-box
+        position="-0.50 0.80 -0.35"
+        width="0.12"
+        height="0.08"
+        depth="0.12"
+        color="#ee1111"
+        obb-collider
+        grabbable
+        hold-physics
+        dynamic-body="mass: 1.5; linearDamping: 0.4; angularDamping: 0.5;"
+      ></a-box>
+
+      <a-box
+        position="-0.35 0.80 -0.35"
+        width="0.12"
+        height="0.08"
+        depth="0.12"
+        color="#11ee11"
+        obb-collider
+        grabbable
+        hold-physics
+        dynamic-body="mass: 1.5; linearDamping: 0.4; angularDamping: 0.5;"
+      ></a-box>
+
+      <a-box
+        position="-0.20 0.80 -0.35"
+        width="0.18"
+        height="0.05"
+        depth="0.06"
+        color="#1111ee"
+        obb-collider
+        grabbable
+        hold-physics
+        dynamic-body="mass: 1.0; linearDamping: 0.4; angularDamping: 0.5;"
+      ></a-box>
+
+      <!-- Back Row of Blocks on Supply Table -->
+      <a-box
+        position="-0.50 0.80 -0.58"
+        width="0.12"
+        height="0.08"
+        depth="0.12"
+        color="#e63946"
+        obb-collider
+        grabbable
+        hold-physics
+        dynamic-body="mass: 1.5; linearDamping: 0.4; angularDamping: 0.5;"
+      ></a-box>
+
+      <a-box
+        position="-0.35 0.80 -0.58"
+        width="0.12"
+        height="0.08"
+        depth="0.12"
+        color="#457b9d"
+        obb-collider
+        grabbable
+        hold-physics
+        dynamic-body="mass: 1.5; linearDamping: 0.4; angularDamping: 0.5;"
+      ></a-box>
+
+      <a-box
+        position="-0.20 0.80 -0.58"
+        width="0.18"
+        height="0.05"
+        depth="0.06"
+        color="#2a9d8f"
+        obb-collider
+        grabbable
+        hold-physics
+        dynamic-body="mass: 1.0; linearDamping: 0.4; angularDamping: 0.5;"
+      ></a-box>
+    </a-scene>
+  </body>
+</html>
