@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Week 2 Day 1 - Velocity Tracker Lab</title>
+    <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/c-frame/aframe-physics-system@v4.2.2/dist/aframe-physics-system.min.js"></script>
+    
+    <script>
+      AFRAME.registerComponent('velocity-tracker', {
+        init: function () {
+          this.isGrabbed = false;
+          this.history = []; // Stores recent { pos, dt } frame samples
+          this.hudText = document.querySelector('#speedReadout');
+
+          this.el.addEventListener('grab-start', () => {
+            this.isGrabbed = true;
+            this.history = []; // Clear old throw data
+            this.el.setAttribute('dynamic-body', 'type', 'kinematic');
+          });
+
+          this.el.addEventListener('grab-end', () => {
+            this.isGrabbed = false;
+            this.el.setAttribute('dynamic-body', 'type', 'dynamic');
+            this.calculateReleaseVelocity();
+          });
+        },
+
+        // Runs automatically on every rendered frame (~72-90 times per second on Quest 3)
+        tick: function (time, timeDelta) {
+          if (!this.isGrabbed || timeDelta === 0) return;
+
+          // 1. Read the object's current 3D world position
+          const currentPos = new THREE.Vector3();
+          this.el.object3D.getWorldPosition(currentPos);
+
+          // 2. Convert timeDelta from milliseconds to seconds and save sample
+          this.history.push({ pos: currentPos, dt: timeDelta / 1000 });
+
+          // 3. Keep ONLY the most recent 4 frames (remove the oldest frame)
+          if (this.history.length > 4) {
+            this.history.shift();
+          }
+        },
+
+        calculateReleaseVelocity: function () {
+          if (this.history.length < 2) return;
+
+          const first = this.history[0];
+          const last = this.history[this.history.length - 1];
+
+          // Sum elapsed time across all saved frames
+          let totalTime = 0;
+          for (let i = 1; i < this.history.length; i++) {
+            totalTime += this.history[i].dt;
+          }
+
+          if (totalTime > 0) {
+            // 4. Compute velocity vector: (last.pos - first.pos) / totalTime
+            const velocity = new THREE.Vector3()
+              .subVectors(last.pos, first.pos)
+              .divideScalar(totalTime);
+
+            const speed = velocity.length().toFixed(2);
+            const msg = `Speed: ${speed} m/s\nVector: (${velocity.x.toFixed(1)}, ${velocity.y.toFixed(1)}, ${velocity.z.toFixed(1)})`;
+            
+            if (this.hudText) this.hudText.setAttribute('value', msg);
+            console.log(msg);
+          }
+        }
+      });
+    </script>
+  </head>
+  <body>
+    <a-scene webxr="optionalFeatures: hand-tracking;" physics="gravity: -9.8;">
+      <a-sky color="#101820"></a-sky>
+      <a-plane position="0 0 -2" rotation="-90 0 0" width="6" height="6" color="#1d2d44" static-body></a-plane>
+      <a-box position="0 0.75 -0.5" width="1.2" height="0.05" depth="0.6" color="#3e5c76" static-body></a-box>
+
+      <!-- Floating VR Speedometer Readout -->
+      <a-text id="speedReadout" value="Pinch & swing the ball to measure release velocity!" 
+              position="0 1.45 -1.2" align="center" width="2.2" color="#fee440"></a-text>
+
+      <!-- Hands -->
+      <a-entity id="leftHand" hand-tracking-controls="hand: left;" hand-tracking-grab-controls="hand: left;"></a-entity>
+      <a-entity id="rightHand" hand-tracking-controls="hand: right;" hand-tracking-grab-controls="hand: right;"></a-entity>
+
+      <!-- Tracked Ball -->
+      <a-sphere position="0 0.9 -0.45" radius="0.06" color="#00f5d4"
+                obb-collider grabbable velocity-tracker dynamic-body="mass: 0.5;"></a-sphere>
+    </a-scene>
+  </body>
+</html>
