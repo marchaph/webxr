@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title>A-Frame Hand Tracking Throw & Velocity (Fixed)</title>
+  <title>A-Frame Hand Tracking Throw & Velocity</title>
   <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
   <script src="https://cdn.jsdelivr.net/gh/c-frame/aframe-physics-system@v4.2.2/dist/aframe-physics-system.min.js"></script>
 
@@ -20,31 +20,47 @@
         this.positionHistory = [];
         this.tipWorldPos = new THREE.Vector3();
         this.targetWorldPos = new THREE.Vector3();
+        this.hasValidTip = false;
 
         this.onPinchStarted = this.onPinchStarted.bind(this);
+        this.onPinchMoved = this.onPinchMoved.bind(this);
         this.onPinchEnded = this.onPinchEnded.bind(this);
 
         this.el.addEventListener('pinchstarted', this.onPinchStarted);
+        this.el.addEventListener('pinchmoved', this.onPinchMoved);
         this.el.addEventListener('pinchended', this.onPinchEnded);
       },
 
-      getLivePinchPosition: function (evt, outVec) {
-        const handCtrl = this.el.components['hand-tracking-controls'];
-        // 1. Prefer live indexTipPosition maintained every frame by A-Frame hand-tracking-controls
-        if (handCtrl && handCtrl.indexTipPosition && handCtrl.indexTipPosition.lengthSq() > 0) {
-          outVec.copy(handCtrl.indexTipPosition);
-          return true;
+      updateIndexTipFromWebXR: function () {
+        // Read the WebXR hand joint pose directly from the active XRFrame
+        const sceneEl = this.el.sceneEl;
+        const frame = sceneEl && sceneEl.frame;
+        const renderer = sceneEl && sceneEl.renderer;
+        const trackedControls = this.el.components['tracked-controls'];
+
+        if (!frame || !renderer || !trackedControls || !trackedControls.controller) {
+          return false;
         }
-        // 2. Fallback to event detail position on pinchstarted
-        if (evt && evt.detail && evt.detail.position) {
-          outVec.copy(evt.detail.position);
-          return true;
+
+        const inputSource = trackedControls.controller;
+        if (!inputSource.hand) return false;
+
+        const indexTipJoint = inputSource.hand.get('index-finger-tip');
+        const refSpace = renderer.xr.getReferenceSpace();
+
+        if (indexTipJoint && refSpace && frame.getJointPose) {
+          const jointPose = frame.getJointPose(indexTipJoint, refSpace);
+          if (jointPose) {
+            const p = jointPose.transform.position;
+            this.tipWorldPos.set(p.x, p.y, p.z);
+            this.hasValidTip = true;
+            return true;
+          }
         }
         return false;
       },
 
       onPinchStarted: function (evt) {
-        // Cancel pending drop if hand tracking briefly flickered during a swing
         if (this.releaseTimer) {
           clearTimeout(this.releaseTimer);
           this.releaseTimer = null;
@@ -54,22 +70,37 @@
         const target = this.data.target;
         if (!target || !target.body) return;
 
-        if (!this.getLivePinchPosition(evt, this.tipWorldPos)) return;
+        // Prefer live WebXR joint pose; fall back to pinchstarted event position
+        if (!this.updateIndexTipFromWebXR()) {
+          if (evt && evt.detail && evt.detail.position) {
+            this.tipWorldPos.copy(evt.detail.position);
+            this.hasValidTip = true;
+          } else {
+            return;
+          }
+        }
+
         target.object3D.getWorldPosition(this.targetWorldPos);
 
         if (this.tipWorldPos.distanceTo(this.targetWorldPos) <= this.data.grabDistance) {
           this.isGrabbing = true;
           this.positionHistory = [];
 
-          // Lock physics body while held so gravity and table collisions don't fight the hand
           target.body.type = CANNON.Body.STATIC;
           target.body.collisionResponse = false;
           target.body.velocity.set(0, 0, 0);
           target.body.angularVelocity.set(0, 0, 0);
 
           if (this.data.hud) {
-            this.data.hud.setAttribute('value', 'Holding Sphere!\nSwing and release pinch to throw.');
+            this.data.hud.setAttribute('text', 'value', 'Holding Sphere!\nSwing and release pinch to throw.');
           }
+        }
+      },
+
+      onPinchMoved: function (evt) {
+        if (evt && evt.detail && evt.detail.position) {
+          this.tipWorldPos.copy(evt.detail.position);
+          this.hasValidTip = true;
         }
       },
 
@@ -79,8 +110,10 @@
         const target = this.data.target;
         if (!target || !target.body) return;
 
-        // Read the live world position of the index fingertip every frame
-        if (this.getLivePinchPosition(null, this.tipWorldPos)) {
+        // Update tip position directly from WebXR every frame
+        this.updateIndexTipFromWebXR();
+
+        if (this.hasValidTip) {
           target.body.position.set(
             this.tipWorldPos.x,
             this.tipWorldPos.y,
@@ -88,14 +121,12 @@
           );
           target.object3D.position.copy(this.tipWorldPos);
 
-          // Record position and timestamp (seconds)
           const now = time / 1000;
           this.positionHistory.push({
             pos: this.tipWorldPos.clone(),
             time: now
           });
 
-          // Keep a rolling 120ms window of motion
           const cutoff = now - 0.12;
           while (this.positionHistory.length > 2 && this.positionHistory[0].time < cutoff) {
             this.positionHistory.shift();
@@ -106,7 +137,6 @@
       onPinchEnded: function () {
         if (!this.isGrabbing) return;
 
-        // Snapshot the throw velocity IMMEDIATELY before any debounce delay
         let vx = 0, vy = 0, vz = 0;
         if (this.positionHistory.length >= 2) {
           const first = this.positionHistory[0];
@@ -120,7 +150,6 @@
           }
         }
 
-        // Brief 100ms debounce prevents accidental mid-swing drops from camera occlusion
         this.releaseTimer = setTimeout(() => {
           this.executeThrow(vx, vy, vz);
         }, 100);
@@ -134,7 +163,6 @@
         const target = this.data.target;
         if (!target || !target.body) return;
 
-        // Re-enable dynamic physics and launch the sphere
         target.body.type = CANNON.Body.DYNAMIC;
         target.body.collisionResponse = true;
         target.body.wakeUp();
@@ -149,12 +177,13 @@
             `Vector Y: ${vy.toFixed(2)} m/s`,
             `Vector Z: ${vz.toFixed(2)} m/s`
           ].join('\n');
-          this.data.hud.setAttribute('value', output);
+          this.data.hud.setAttribute('text', 'value', output);
         }
       },
 
       remove: function () {
         this.el.removeEventListener('pinchstarted', this.onPinchStarted);
+        this.el.removeEventListener('pinchmoved', this.onPinchMoved);
         this.el.removeEventListener('pinchended', this.onPinchEnded);
       }
     });
@@ -177,7 +206,7 @@
 <body>
   <a-scene 
     physics="gravity: -9.8; debug: false" 
-    webxr="optionalFeatures: hand-tracking;">
+    webxr="requiredFeatures: local-floor; optionalFeatures: hand-tracking;">
 
     <a-sky color="#ECECEC"></a-sky>
     <a-light type="ambient" color="#BBB"></a-light>
@@ -214,12 +243,33 @@
       color="#EF2D5E">
     </a-sphere>
 
-    <!-- 3D HUD Board -->
+    <!-- 3D HUD Board (Uses explicit text component & clear z-separation so text never z-fights) -->
     <a-entity position="0 1.45 -1.3">
-      <a-plane width="0.95" height="0.48" color="#111111" opacity="0.85"></a-plane>
-      <a-text 
+      <a-plane width="1.1" height="0.55" color="#111111" material="shader: flat"></a-plane>
+      <a-entity 
         id="hud-text" 
-        value="Pinch near the red sphere to pick it up.\nThrow it to see velocity metrics." 
-        align="center" 
-        color="#00FF88" 
-        width="
+        position="0 0 0.03"
+        text="value: Pinch near the red sphere to pick it up.\nThrow it to see velocity metrics.; align: center; color: #00FF88; width: 1.8; wrapCount: 36">
+      </a-entity>
+    </a-entity>
+
+    <!-- Camera & Hand Tracking Rig -->
+    <a-entity id="rig" position="0 0 0">
+      <a-camera position="0 1.4 0" look-controls wasd-controls></a-camera>
+      
+      <a-entity 
+        id="left-hand" 
+        hand-tracking-controls="hand: left; modelStyle: mesh; modelColor: #4CC3D9" 
+        hand-thrower="target: #throwable-sphere; hud: #hud-text">
+      </a-entity>
+
+      <a-entity 
+        id="right-hand" 
+        hand-tracking-controls="hand: right; modelStyle: mesh; modelColor: #4CC3D9" 
+        hand-thrower="target: #throwable-sphere; hud: #hud-text">
+      </a-entity>
+    </a-entity>
+
+  </a-scene>
+</body>
+</html>
