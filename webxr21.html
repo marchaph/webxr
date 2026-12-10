@@ -10,91 +10,98 @@
       AFRAME.registerComponent('velocity-tracker', {
         init: function () {
           this.isGrabbed = false;
+          this.grabbingHand = null;
           this.history = [];
           this.hudText = document.querySelector('#speedReadout');
-          this.worldPos = new THREE.Vector3();
-          this.worldQuat = new THREE.Quaternion();
+          this.handPos = new THREE.Vector3();
 
-          // A-Frame's built-in `grabbable` toggles the 'grabbed' state reliably
+          // Listen on both hands for A-Frame 1.6.0 hand-tracking-grab-controls events
+          const hands = document.querySelectorAll('[hand-tracking-grab-controls]');
+          hands.forEach((hand) => {
+            hand.addEventListener('grabstarted', (evt) => {
+              if (evt.detail && evt.detail.grabbedEl === this.el) {
+                this.startGrab(hand);
+              }
+            });
+
+            hand.addEventListener('grabended', (evt) => {
+              if (this.isGrabbed && this.grabbingHand === hand) {
+                this.endGrab();
+              }
+            });
+          });
+
+          // Fallback if grabbable state changes without hand reference
           this.el.addEventListener('stateadded', (evt) => {
-            if (evt.detail === 'grabbed') this.startGrab();
+            if (evt.detail === 'grabbed' && !this.isGrabbed) {
+              this.startGrab(null);
+            }
           });
 
           this.el.addEventListener('stateremoved', (evt) => {
-            if (evt.detail === 'grabbed') this.endGrab();
-          });
-
-          // Backup listeners for hand-tracking-grab-controls events
-          this.el.sceneEl.addEventListener('grabstarted', (evt) => {
-            if (evt.detail && evt.detail.grabbedEl === this.el) this.startGrab();
-          });
-
-          this.el.sceneEl.addEventListener('grabended', (evt) => {
-            if (evt.detail && evt.detail.grabbedEl === this.el) this.endGrab();
+            if (evt.detail === 'grabbed' && this.isGrabbed) {
+              this.endGrab();
+            }
           });
         },
 
-        startGrab: function () {
-          if (this.isGrabbed) return;
+        startGrab: function (handEl) {
           this.isGrabbed = true;
+          this.grabbingHand = handEl;
           this.history = [];
 
-          if (this.el.body) {
-            // Pause physics collisions/gravity on this body while held
-            this.el.body.collisionResponse = false;
-            this.el.body.type = CANNON.Body.KINEMATIC;
-            this.el.body.velocity.set(0, 0, 0);
-            this.el.body.angularVelocity.set(0, 0, 0);
+          // Remove dynamic-body during grab so Cannon.js stops fighting grabbable every frame
+          this.el.removeAttribute('dynamic-body');
+
+          if (this.hudText) {
+            this.hudText.setAttribute('value', 'Tracking hand motion...');
           }
         },
 
         endGrab: function () {
-          if (!this.isGrabbed) return;
           this.isGrabbed = false;
+          const velocity = this.calculateReleaseVelocity();
 
-          // Sync final hand world transform into both object3D and Cannon body BEFORE re-enabling physics
-          this.el.object3D.getWorldPosition(this.worldPos);
-          this.el.object3D.getWorldQuaternion(this.worldQuat);
+          // Sync HTML position attribute to current world position before re-attaching physics
+          const currentPos = new THREE.Vector3();
+          this.el.object3D.getWorldPosition(currentPos);
+          this.el.setAttribute('position', `${currentPos.x} ${currentPos.y} ${currentPos.z}`);
 
-          if (this.el.body) {
-            this.el.body.position.set(this.worldPos.x, this.worldPos.y, this.worldPos.z);
-            this.el.body.quaternion.set(this.worldQuat.x, this.worldQuat.y, this.worldQuat.z, this.worldQuat.w);
+          // Re-add dynamic-body and apply throw velocity as soon as the physics body initializes
+          this.el.addEventListener('body-loaded', () => {
+            if (this.el.body && velocity) {
+              this.el.body.velocity.set(velocity.x, velocity.y, velocity.z);
+              this.el.body.wakeUp();
+            }
+          }, { once: true });
 
-            // Properly restore DYNAMIC body mass and physics simulation
-            this.el.body.type = CANNON.Body.DYNAMIC;
-            this.el.body.mass = 0.5;
-            this.el.body.updateMassProperties();
-            this.el.body.collisionResponse = true;
-            this.el.body.wakeUp();
-          }
-
-          this.calculateReleaseVelocity();
+          this.el.setAttribute('dynamic-body', 'mass: 0.5; linearDamping: 0.05;');
+          this.grabbingHand = null;
         },
 
-        // Runs after grabbable/hand-tracking updates object3D each frame
         tock: function (time, timeDelta) {
           if (!this.isGrabbed || timeDelta === 0) return;
 
-          // 1. Read current 3D world position after hand movement
-          this.el.object3D.getWorldPosition(this.worldPos);
-          this.el.object3D.getWorldQuaternion(this.worldQuat);
+          // Track the pinching hand directly (or fall back to the ball's object3D)
+          const trackedObj = this.grabbingHand ? this.grabbingHand.object3D : this.el.object3D;
+          trackedObj.getWorldPosition(this.handPos);
 
-          // 2. Keep Cannon.js body locked to the ball's visual position while grabbed
-          if (this.el.body) {
-            this.el.body.position.set(this.worldPos.x, this.worldPos.y, this.worldPos.z);
-            this.el.body.quaternion.set(this.worldQuat.x, this.worldQuat.y, this.worldQuat.z, this.worldQuat.w);
-            this.el.body.velocity.set(0, 0, 0);
-          }
+          this.history.push({
+            pos: this.handPos.clone(),
+            dt: timeDelta / 1000
+          });
 
-          // 3. Record frame sample
-          this.history.push({ pos: this.worldPos.clone(), dt: timeDelta / 1000 });
-          if (this.history.length > 4) {
+          // Keep last 5 frames (~55-70ms window on Quest) for smooth velocity calculation
+          if (this.history.length > 5) {
             this.history.shift();
           }
         },
 
         calculateReleaseVelocity: function () {
-          if (this.history.length < 2) return;
+          if (this.history.length < 2) {
+            if (this.hudText) this.hudText.setAttribute('value', 'Not enough frames captured!');
+            return null;
+          }
 
           const first = this.history[0];
           const last = this.history[this.history.length - 1];
@@ -104,29 +111,27 @@
             totalTime += this.history[i].dt;
           }
 
-          if (totalTime > 0) {
-            const velocity = new THREE.Vector3()
-              .subVectors(last.pos, first.pos)
-              .divideScalar(totalTime);
+          if (totalTime <= 0) return null;
 
-            // Apply calculated throw velocity to the physics body
-            if (this.el.body) {
-              this.el.body.velocity.set(velocity.x, velocity.y, velocity.z);
-            }
+          const velocity = new THREE.Vector3()
+            .subVectors(last.pos, first.pos)
+            .divideScalar(totalTime);
 
-            const speed = velocity.length().toFixed(2);
-            const msg = `Speed: ${speed} m/s\nVector: (${velocity.x.toFixed(1)}, ${velocity.y.toFixed(1)}, ${velocity.z.toFixed(1)})`;
+          const speed = velocity.length().toFixed(2);
+          const msg = `Speed: ${speed} m/s\nVector: (${velocity.x.toFixed(2)}, ${velocity.y.toFixed(2)}, ${velocity.z.toFixed(2)})`;
 
-            if (this.hudText) this.hudText.setAttribute('value', msg);
-            console.log(msg);
-          }
+          if (this.hudText) this.hudText.setAttribute('value', msg);
+          console.log(msg);
+
+          return velocity;
         }
       });
     </script>
   </head>
   <body>
     <a-scene webxr="optionalFeatures: hand-tracking;" physics="gravity: -9.8;">
-      <a-sky color="#ffff00"></a-sky>
+      <!-- High-contrast dark sky so the yellow HUD text is clearly visible -->
+      <a-sky color="#101820"></a-sky>
       <a-plane position="0 0 -2" rotation="-90 0 0" width="6" height="6" color="#1d2d44" static-body></a-plane>
       <a-box position="0 0.75 -0.5" width="1.2" height="0.05" depth="0.6" color="#3e5c76" static-body></a-box>
 
