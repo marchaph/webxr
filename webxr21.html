@@ -10,30 +10,38 @@
       AFRAME.registerComponent('velocity-tracker', {
         init: function () {
           this.isGrabbed = false;
+          this.activeHand = null;
           this.history = [];
           this.hudText = document.querySelector('#speedReadout');
-          this.ballWorldPos = new THREE.Vector3();
+          this.spherePos = new THREE.Vector3();
+          this.jointPos = new THREE.Vector3();
 
-          // A-Frame's `grabbable` adds/removes the 'grabbed' state at the exact start and end of a pinch
-          this.el.addEventListener('stateadded', (evt) => {
-            if (evt.detail === 'grabbed') {
-              this.startGrab();
-            }
-          });
+          const leftHand = document.querySelector('#leftHand');
+          const rightHand = document.querySelector('#rightHand');
 
-          this.el.addEventListener('stateremoved', (evt) => {
-            if (evt.detail === 'grabbed') {
-              this.endGrab();
-            }
+          [leftHand, rightHand].forEach((hand) => {
+            if (!hand) return;
+
+            hand.addEventListener('grabstarted', (evt) => {
+              if (evt.detail && evt.detail.grabbedEl === this.el) {
+                this.startGrab(hand);
+              }
+            });
+
+            hand.addEventListener('grabended', (evt) => {
+              if (this.isGrabbed && this.activeHand === hand) {
+                this.endGrab();
+              }
+            });
           });
         },
 
-        startGrab: function () {
-          if (this.isGrabbed) return;
+        startGrab: function (handEl) {
           this.isGrabbed = true;
+          this.activeHand = handEl;
           this.history = [];
 
-          // Remove physics while held so Cannon.js cannot overwrite the sphere's position
+          // Remove dynamic-body so Cannon.js cannot overwrite the sphere's position while held
           if (this.el.hasAttribute('dynamic-body')) {
             this.el.removeAttribute('dynamic-body');
           }
@@ -47,17 +55,17 @@
           if (!this.isGrabbed) return;
           this.isGrabbed = false;
 
-          // Capture final sample at the exact moment of release
-          this.recordSample(16);
+          // Capture one final sample right at release
+          this.recordSample(14);
 
           const velocity = this.calculateReleaseVelocity();
 
-          // Sync the sphere's HTML position to its actual release coordinates
+          // Sync HTML position to the exact release world position before re-adding physics
           this.el.object3D.updateMatrixWorld(true);
-          this.el.object3D.getWorldPosition(this.ballWorldPos);
-          this.el.setAttribute('position', `${this.ballWorldPos.x} ${this.ballWorldPos.y} ${this.ballWorldPos.z}`);
+          this.el.object3D.getWorldPosition(this.spherePos);
+          this.el.setAttribute('position', `${this.spherePos.x} ${this.spherePos.y} ${this.spherePos.z}`);
 
-          // Re-enable physics and apply the calculated throw velocity
+          // Re-attach dynamic-body and launch the sphere with the measured velocity
           this.el.addEventListener('body-loaded', () => {
             if (this.el.body && velocity) {
               this.el.body.velocity.set(velocity.x, velocity.y, velocity.z);
@@ -66,34 +74,57 @@
           }, { once: true });
 
           this.el.setAttribute('dynamic-body', 'mass: 0.5; linearDamping: 0.05;');
+          this.activeHand = null;
+        },
+
+        getTrackedPosition: function (targetVec) {
+          // 1. Primary: the sphere's world position (moved by hand-tracking-grab-controls)
+          this.el.object3D.updateMatrixWorld(true);
+          this.el.object3D.getWorldPosition(targetVec);
+
+          // 2. Also read the hand's index-finger-tip bone position from hand-tracking-controls
+          if (this.activeHand) {
+            const handCtrl = this.activeHand.components['hand-tracking-controls'];
+            const indexTip = handCtrl && handCtrl.bones && handCtrl.bones['index-finger-tip'];
+            if (indexTip) {
+              indexTip.updateMatrixWorld(true);
+              indexTip.getWorldPosition(this.jointPos);
+              return { sphere: targetVec.clone(), joint: this.jointPos.clone() };
+            }
+          }
+
+          return { sphere: targetVec.clone(), joint: targetVec.clone() };
         },
 
         recordSample: function (timeDelta) {
           if (timeDelta <= 0) return;
 
-          // Force world matrix update so we read the true current world position of the grabbed ball
-          this.el.object3D.updateMatrixWorld(true);
-          this.el.object3D.getWorldPosition(this.ballWorldPos);
+          const sample = this.getTrackedPosition(this.spherePos);
+          const dtSec = timeDelta / 1000;
 
-          // Avoid duplicate identical frames if a tick fires before XR pose updates
-          const lastSample = this.history[this.history.length - 1];
-          if (lastSample && lastSample.pos.distanceToSquared(this.ballWorldPos) === 0) {
-            lastSample.dt += timeDelta / 1000;
+          // Merge frames if XR pose hasn't updated yet on this render tick
+          const last = this.history[this.history.length - 1];
+          if (
+            last &&
+            last.sphere.distanceToSquared(sample.sphere) === 0 &&
+            last.joint.distanceToSquared(sample.joint) === 0
+          ) {
+            last.dt += dtSec;
             return;
           }
 
           this.history.push({
-            pos: this.ballWorldPos.clone(),
-            dt: timeDelta / 1000
+            sphere: sample.sphere,
+            joint: sample.joint,
+            dt: dtSec
           });
 
-          // Keep the most recent 6 samples (~65-80ms window on Quest)
+          // Keep last 6 samples (~65-80ms window on Quest)
           if (this.history.length > 6) {
             this.history.shift();
           }
         },
 
-        // Runs after hand-tracking and grabbable update the sphere's transform each frame
         tock: function (time, timeDelta) {
           if (!this.isGrabbed) return;
           this.recordSample(timeDelta);
@@ -102,7 +133,7 @@
         calculateReleaseVelocity: function () {
           if (this.history.length < 2) {
             if (this.hudText) {
-              this.hudText.setAttribute('value', 'Speed: 0.00 m/s (Move faster before releasing)');
+              this.hudText.setAttribute('value', 'Hold & swing longer before releasing!');
             }
             return null;
           }
@@ -117,10 +148,13 @@
 
           if (totalTime <= 0) return null;
 
-          const velocity = new THREE.Vector3()
-            .subVectors(last.pos, first.pos)
-            .divideScalar(totalTime);
+          // Compute displacement from sphere; fall back to finger joint if sphere didn't move
+          const delta = new THREE.Vector3().subVectors(last.sphere, first.sphere);
+          if (delta.lengthSq() < 0.000001) {
+            delta.subVectors(last.joint, first.joint);
+          }
 
+          const velocity = delta.divideScalar(totalTime);
           const speed = velocity.length().toFixed(2);
           const msg = `Speed: ${speed} m/s\nVector: (${velocity.x.toFixed(2)}, ${velocity.y.toFixed(2)}, ${velocity.z.toFixed(2)})`;
 
@@ -134,7 +168,7 @@
   </head>
   <body>
     <a-scene webxr="optionalFeatures: hand-tracking;" physics="gravity: -9.8;">
-      <a-sky color="#ffffff"></a-sky>
+      <a-sky color="#101820"></a-sky>
       <a-plane position="0 0 -2" rotation="-90 0 0" width="6" height="6" color="#1d2d44" static-body></a-plane>
       <a-box position="0 0.75 -0.5" width="1.2" height="0.05" depth="0.6" color="#3e5c76" static-body></a-box>
 
