@@ -10,48 +10,33 @@
       AFRAME.registerComponent('velocity-tracker', {
         init: function () {
           this.isGrabbed = false;
-          this.grabbingHand = null;
           this.history = [];
           this.hudText = document.querySelector('#speedReadout');
-          this.handPos = new THREE.Vector3();
+          this.ballWorldPos = new THREE.Vector3();
 
-          // Listen on both hands for A-Frame 1.6.0 hand-tracking-grab-controls events
-          const hands = document.querySelectorAll('[hand-tracking-grab-controls]');
-          hands.forEach((hand) => {
-            hand.addEventListener('grabstarted', (evt) => {
-              if (evt.detail && evt.detail.grabbedEl === this.el) {
-                this.startGrab(hand);
-              }
-            });
-
-            hand.addEventListener('grabended', (evt) => {
-              if (this.isGrabbed && this.grabbingHand === hand) {
-                this.endGrab();
-              }
-            });
-          });
-
-          // Fallback if grabbable state changes without hand reference
+          // A-Frame's `grabbable` adds/removes the 'grabbed' state at the exact start and end of a pinch
           this.el.addEventListener('stateadded', (evt) => {
-            if (evt.detail === 'grabbed' && !this.isGrabbed) {
-              this.startGrab(null);
+            if (evt.detail === 'grabbed') {
+              this.startGrab();
             }
           });
 
           this.el.addEventListener('stateremoved', (evt) => {
-            if (evt.detail === 'grabbed' && this.isGrabbed) {
+            if (evt.detail === 'grabbed') {
               this.endGrab();
             }
           });
         },
 
-        startGrab: function (handEl) {
+        startGrab: function () {
+          if (this.isGrabbed) return;
           this.isGrabbed = true;
-          this.grabbingHand = handEl;
           this.history = [];
 
-          // Remove dynamic-body during grab so Cannon.js stops fighting grabbable every frame
-          this.el.removeAttribute('dynamic-body');
+          // Remove physics while held so Cannon.js cannot overwrite the sphere's position
+          if (this.el.hasAttribute('dynamic-body')) {
+            this.el.removeAttribute('dynamic-body');
+          }
 
           if (this.hudText) {
             this.hudText.setAttribute('value', 'Tracking hand motion...');
@@ -59,15 +44,20 @@
         },
 
         endGrab: function () {
+          if (!this.isGrabbed) return;
           this.isGrabbed = false;
+
+          // Capture final sample at the exact moment of release
+          this.recordSample(16);
+
           const velocity = this.calculateReleaseVelocity();
 
-          // Sync HTML position attribute to current world position before re-attaching physics
-          const currentPos = new THREE.Vector3();
-          this.el.object3D.getWorldPosition(currentPos);
-          this.el.setAttribute('position', `${currentPos.x} ${currentPos.y} ${currentPos.z}`);
+          // Sync the sphere's HTML position to its actual release coordinates
+          this.el.object3D.updateMatrixWorld(true);
+          this.el.object3D.getWorldPosition(this.ballWorldPos);
+          this.el.setAttribute('position', `${this.ballWorldPos.x} ${this.ballWorldPos.y} ${this.ballWorldPos.z}`);
 
-          // Re-add dynamic-body and apply throw velocity as soon as the physics body initializes
+          // Re-enable physics and apply the calculated throw velocity
           this.el.addEventListener('body-loaded', () => {
             if (this.el.body && velocity) {
               this.el.body.velocity.set(velocity.x, velocity.y, velocity.z);
@@ -76,30 +66,44 @@
           }, { once: true });
 
           this.el.setAttribute('dynamic-body', 'mass: 0.5; linearDamping: 0.05;');
-          this.grabbingHand = null;
         },
 
-        tock: function (time, timeDelta) {
-          if (!this.isGrabbed || timeDelta === 0) return;
+        recordSample: function (timeDelta) {
+          if (timeDelta <= 0) return;
 
-          // Track the pinching hand directly (or fall back to the ball's object3D)
-          const trackedObj = this.grabbingHand ? this.grabbingHand.object3D : this.el.object3D;
-          trackedObj.getWorldPosition(this.handPos);
+          // Force world matrix update so we read the true current world position of the grabbed ball
+          this.el.object3D.updateMatrixWorld(true);
+          this.el.object3D.getWorldPosition(this.ballWorldPos);
+
+          // Avoid duplicate identical frames if a tick fires before XR pose updates
+          const lastSample = this.history[this.history.length - 1];
+          if (lastSample && lastSample.pos.distanceToSquared(this.ballWorldPos) === 0) {
+            lastSample.dt += timeDelta / 1000;
+            return;
+          }
 
           this.history.push({
-            pos: this.handPos.clone(),
+            pos: this.ballWorldPos.clone(),
             dt: timeDelta / 1000
           });
 
-          // Keep last 5 frames (~55-70ms window on Quest) for smooth velocity calculation
-          if (this.history.length > 5) {
+          // Keep the most recent 6 samples (~65-80ms window on Quest)
+          if (this.history.length > 6) {
             this.history.shift();
           }
         },
 
+        // Runs after hand-tracking and grabbable update the sphere's transform each frame
+        tock: function (time, timeDelta) {
+          if (!this.isGrabbed) return;
+          this.recordSample(timeDelta);
+        },
+
         calculateReleaseVelocity: function () {
           if (this.history.length < 2) {
-            if (this.hudText) this.hudText.setAttribute('value', 'Not enough frames captured!');
+            if (this.hudText) {
+              this.hudText.setAttribute('value', 'Speed: 0.00 m/s (Move faster before releasing)');
+            }
             return null;
           }
 
@@ -130,7 +134,6 @@
   </head>
   <body>
     <a-scene webxr="optionalFeatures: hand-tracking;" physics="gravity: -9.8;">
-      <!-- High-contrast dark sky so the yellow HUD text is clearly visible -->
       <a-sky color="#101820"></a-sky>
       <a-plane position="0 0 -2" rotation="-90 0 0" width="6" height="6" color="#1d2d44" static-body></a-plane>
       <a-box position="0 0.75 -0.5" width="1.2" height="0.05" depth="0.6" color="#3e5c76" static-body></a-box>
