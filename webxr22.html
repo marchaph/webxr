@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Week 2 Day 2 - Throwable Class & Paper Toss</title>
+    <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/c-frame/aframe-physics-system@v4.2.2/dist/aframe-physics-system.min.js"></script>
+    
+    <script>
+      AFRAME.registerComponent('throwable', {
+        schema: {
+          power: { type: 'number', default: 1.4 } // Velocity boost multiplier
+        },
+
+        init: function () {
+          this.isGrabbed = false;
+          this.history = [];
+
+          // 1. Listen for when the hand pinches this object
+          this.el.addEventListener('grab-start', () => {
+            this.isGrabbed = true;
+            this.history = [];
+            this.el.setAttribute('dynamic-body', 'type', 'kinematic');
+          });
+
+          // 2. Listen for when the hand releases this object
+          this.el.addEventListener('grab-end', () => {
+            this.isGrabbed = false;
+            this.el.setAttribute('dynamic-body', 'type', 'dynamic');
+            this.applyThrowVelocity();
+          });
+        },
+
+        tick: function (time, timeDelta) {
+          if (!this.isGrabbed || timeDelta === 0) return;
+
+          const currentPos = new THREE.Vector3();
+          this.el.object3D.getWorldPosition(currentPos);
+          this.history.push({ pos: currentPos, dt: timeDelta / 1000 });
+
+          if (this.history.length > 4) this.history.shift();
+        },
+
+        applyThrowVelocity: function () {
+          if (this.history.length < 2 || !this.el.body) return;
+
+          const first = this.history[0];
+          const last = this.history[this.history.length - 1];
+          const totalTime = this.history.slice(1).reduce((sum, item) => sum + item.dt, 0);
+
+          if (totalTime > 0) {
+            const velocity = new THREE.Vector3()
+              .subVectors(last.pos, first.pos)
+              .divideScalar(totalTime)
+              // 3. Multiply the vector by this.data.power
+              .multiplyScalar(this.data.power);
+
+            // 4. Apply calculated (x, y, z) velocity to the Cannon physics body
+            this.el.body.velocity.set(velocity.x, velocity.y, velocity.z);
+          }
+        }
+      });
+    </script>
+  </head>
+  <body>
+    <a-scene webxr="optionalFeatures: hand-tracking;" physics="gravity: -9.8; restitution: 0.25;">
+      <a-sky color="#1b263b"></a-sky>
+      <a-plane position="0 0 -2" rotation="-90 0 0" width="8" height="8" color="#415a77" static-body></a-plane>
+      
+      <!-- Desk with 3 Crumpled Paper Balls -->
+      <a-box position="0 0.72 -0.45" width="1.0" height="0.05" depth="0.5" color="#778da9" static-body></a-box>
+
+      <!-- Hands -->
+      <a-entity id="leftHand" hand-tracking-controls="hand: left;" hand-tracking-grab-controls="hand: left;"></a-entity>
+      <a-entity id="rightHand" hand-tracking-controls="hand: right;" hand-tracking-grab-controls="hand: right;"></a-entity>
+
+      <!-- Throwable Paper Balls (Notice: obb-collider + grabbable + throwable + dynamic-body) -->
+      <a-dodecahedron position="-0.2 0.85 -0.42" radius="0.055" color="#f8f9fa"
+                      obb-collider grabbable throwable="power: 1.4" dynamic-body="mass: 0.2;"></a-dodecahedron>
+      
+      <a-dodecahedron position="0 0.85 -0.42" radius="0.055" color="#e9ecef"
+                      obb-collider grabbable throwable="power: 1.4" dynamic-body="mass: 0.2;"></a-dodecahedron>
+
+      <a-dodecahedron position="0.2 0.85 -0.42" radius="0.055" color="#dee2e6"
+                      obb-collider grabbable throwable="power: 1.4" dynamic-body="mass: 0.2;"></a-dodecahedron>
+
+      <!-- Hollow Trash Can at z = -1.6 (Bottom + 4 Walls) -->
+      <a-entity id="trashCan" position="0 0 -1.6">
+        <a-box position="0 0.02 0" width="0.4" height="0.04" depth="0.4" color="#2b2d42" static-body></a-box>
+        <a-box position="-0.19 0.22 0" width="0.02" height="0.4" depth="0.4" color="#ef233c" static-body></a-box>
+        <a-box position="0.19 0.22 0" width="0.02" height="0.4" depth="0.4" color="#ef233c" static-body></a-box>
+        <a-box position="0 0.22 -0.19" width="0.4" height="0.4" depth="0.02" color="#d90429" static-body></a-box>
+        <a-box position="0 0.22 0.19" width="0.4" height="0.4" depth="0.02" color="#d90429" static-body></a-box>
+      </a-entity>
+    </a-scene>
+  </body>
+</html>
