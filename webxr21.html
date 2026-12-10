@@ -10,72 +10,84 @@
       AFRAME.registerComponent('velocity-tracker', {
         init: function () {
           this.isGrabbed = false;
-          this.history = []; // Stores recent { pos, dt } frame samples
+          this.history = [];
           this.hudText = document.querySelector('#speedReadout');
           this.worldPos = new THREE.Vector3();
+          this.worldQuat = new THREE.Quaternion();
 
-          this.onGrabStart = (evt) => {
-            // Support events fired directly on the ball OR bubbled from hand-tracking-grab-controls
-            const target = evt.detail?.grabbedEl || evt.target;
-            if (target !== this.el) return;
+          // A-Frame's built-in `grabbable` toggles the 'grabbed' state reliably
+          this.el.addEventListener('stateadded', (evt) => {
+            if (evt.detail === 'grabbed') this.startGrab();
+          });
 
-            this.isGrabbed = true;
-            this.history = [];
-            
-            // Switch Cannon body to KINEMATIC without re-initializing the A-Frame component
-            if (this.el.body) {
-              this.el.body.type = CANNON.Body.KINEMATIC;
-              this.el.body.velocity.set(0, 0, 0);
-              this.el.body.angularVelocity.set(0, 0, 0);
-            }
-          };
+          this.el.addEventListener('stateremoved', (evt) => {
+            if (evt.detail === 'grabbed') this.endGrab();
+          });
 
-          this.onGrabEnd = (evt) => {
-            const target = evt.detail?.grabbedEl || evt.target;
-            if (target !== this.el && !this.isGrabbed) return;
+          // Backup listeners for hand-tracking-grab-controls events
+          this.el.sceneEl.addEventListener('grabstarted', (evt) => {
+            if (evt.detail && evt.detail.grabbedEl === this.el) this.startGrab();
+          });
 
-            this.isGrabbed = false;
-
-            // Restore DYNAMIC physics so gravity and momentum take over
-            if (this.el.body) {
-              this.el.body.type = CANNON.Body.DYNAMIC;
-              this.el.body.wakeUp();
-            }
-
-            this.calculateReleaseVelocity();
-          };
-
-          // Listen on scene for A-Frame 1.6.0 hand-tracking-grab-controls events
-          this.el.sceneEl.addEventListener('grabstarted', this.onGrabStart);
-          this.el.sceneEl.addEventListener('grabended', this.onGrabEnd);
-          // Fallback for custom/super-hands grab events
-          this.el.addEventListener('grab-start', this.onGrabStart);
-          this.el.addEventListener('grab-end', this.onGrabEnd);
+          this.el.sceneEl.addEventListener('grabended', (evt) => {
+            if (evt.detail && evt.detail.grabbedEl === this.el) this.endGrab();
+          });
         },
 
-        remove: function () {
-          this.el.sceneEl.removeEventListener('grabstarted', this.onGrabStart);
-          this.el.sceneEl.removeEventListener('grabended', this.onGrabEnd);
-          this.el.removeEventListener('grab-start', this.onGrabStart);
-          this.el.removeEventListener('grab-end', this.onGrabEnd);
+        startGrab: function () {
+          if (this.isGrabbed) return;
+          this.isGrabbed = true;
+          this.history = [];
+
+          if (this.el.body) {
+            // Pause physics collisions/gravity on this body while held
+            this.el.body.collisionResponse = false;
+            this.el.body.type = CANNON.Body.KINEMATIC;
+            this.el.body.velocity.set(0, 0, 0);
+            this.el.body.angularVelocity.set(0, 0, 0);
+          }
         },
 
-        // Runs automatically on every rendered frame (~72-90 times per second on Quest 3)
-        tick: function (time, timeDelta) {
-          if (!this.isGrabbed || timeDelta === 0) return;
+        endGrab: function () {
+          if (!this.isGrabbed) return;
+          this.isGrabbed = false;
 
-          // 1. Read the object's current 3D world position
+          // Sync final hand world transform into both object3D and Cannon body BEFORE re-enabling physics
           this.el.object3D.getWorldPosition(this.worldPos);
+          this.el.object3D.getWorldQuaternion(this.worldQuat);
 
-          // Sync the Cannon.js physics body to the hand's position so it doesn't snap back
           if (this.el.body) {
             this.el.body.position.set(this.worldPos.x, this.worldPos.y, this.worldPos.z);
+            this.el.body.quaternion.set(this.worldQuat.x, this.worldQuat.y, this.worldQuat.z, this.worldQuat.w);
+
+            // Properly restore DYNAMIC body mass and physics simulation
+            this.el.body.type = CANNON.Body.DYNAMIC;
+            this.el.body.mass = 0.5;
+            this.el.body.updateMassProperties();
+            this.el.body.collisionResponse = true;
+            this.el.body.wakeUp();
           }
 
-          // 2. Convert timeDelta from milliseconds to seconds and save sample
-          this.history.push({ pos: this.worldPos.clone(), dt: timeDelta / 1000 });
+          this.calculateReleaseVelocity();
+        },
 
-          // 3. Keep ONLY the most recent 4 frames (remove the oldest frame)
+        // Runs after grabbable/hand-tracking updates object3D each frame
+        tock: function (time, timeDelta) {
+          if (!this.isGrabbed || timeDelta === 0) return;
+
+          // 1. Read current 3D world position after hand movement
+          this.el.object3D.getWorldPosition(this.worldPos);
+          this.el.object3D.getWorldQuaternion(this.worldQuat);
+
+          // 2. Keep Cannon.js body locked to the ball's visual position while grabbed
+          if (this.el.body) {
+            this.el.body.position.set(this.worldPos.x, this.worldPos.y, this.worldPos.z);
+            this.el.body.quaternion.set(this.worldQuat.x, this.worldQuat.y, this.worldQuat.z, this.worldQuat.w);
+            this.el.body.velocity.set(0, 0, 0);
+          }
+
+          // 3. Record frame sample
+          this.history.push({ pos: this.worldPos.clone(), dt: timeDelta / 1000 });
           if (this.history.length > 4) {
             this.history.shift();
           }
@@ -87,26 +99,24 @@
           const first = this.history[0];
           const last = this.history[this.history.length - 1];
 
-          // Sum elapsed time across all saved frames
           let totalTime = 0;
           for (let i = 1; i < this.history.length; i++) {
             totalTime += this.history[i].dt;
           }
 
           if (totalTime > 0) {
-            // 4. Compute velocity vector: (last.pos - first.pos) / totalTime
             const velocity = new THREE.Vector3()
               .subVectors(last.pos, first.pos)
               .divideScalar(totalTime);
 
-            // Apply calculated throw velocity to the Cannon.js physics body
+            // Apply calculated throw velocity to the physics body
             if (this.el.body) {
               this.el.body.velocity.set(velocity.x, velocity.y, velocity.z);
             }
 
             const speed = velocity.length().toFixed(2);
             const msg = `Speed: ${speed} m/s\nVector: (${velocity.x.toFixed(1)}, ${velocity.y.toFixed(1)}, ${velocity.z.toFixed(1)})`;
-            
+
             if (this.hudText) this.hudText.setAttribute('value', msg);
             console.log(msg);
           }
@@ -116,7 +126,7 @@
   </head>
   <body>
     <a-scene webxr="optionalFeatures: hand-tracking;" physics="gravity: -9.8;">
-      <a-sky color="#ffffff"></a-sky>
+      <a-sky color="#ffff00"></a-sky>
       <a-plane position="0 0 -2" rotation="-90 0 0" width="6" height="6" color="#1d2d44" static-body></a-plane>
       <a-box position="0 0.75 -0.5" width="1.2" height="0.05" depth="0.6" color="#3e5c76" static-body></a-box>
 
