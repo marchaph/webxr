@@ -2,87 +2,99 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title>A-Frame Hand Tracking Throw & Velocity</title>
-  <!-- A-Frame Core (1.6.0+ supports modern WebXR hand tracking) -->
+  <title>A-Frame Hand Tracking Throw & Velocity (Fixed)</title>
   <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
-  <!-- Physics System (Cannon.js driver) -->
   <script src="https://cdn.jsdelivr.net/gh/c-frame/aframe-physics-system@v4.2.2/dist/aframe-physics-system.min.js"></script>
 
   <script>
-    /**
-     * Component: hand-thrower
-     * Attached to hand-tracking entities. Detects pinch events near the target sphere,
-     * attaches the sphere to the hand, tracks a rolling buffer of positions to calculate
-     * release velocity, and applies that velocity upon release.
-     */
     AFRAME.registerComponent('hand-thrower', {
       schema: {
         target: { type: 'selector', default: '#throwable-sphere' },
         hud: { type: 'selector', default: '#hud-text' },
-        grabDistance: { type: 'number', default: 0.15 } // 15cm grab radius
+        grabDistance: { type: 'number', default: 0.22 } // 22cm forgiving grab radius
       },
 
       init: function () {
         this.isGrabbing = false;
-        this.positionHistory = []; // Stores { pos: THREE.Vector3, time: number }
-        this.handWorldPos = new THREE.Vector3();
+        this.releaseTimer = null;
+        this.positionHistory = [];
+        this.pinchPos = new THREE.Vector3();
         this.targetWorldPos = new THREE.Vector3();
 
-        // Bind WebXR hand-tracking pinch events
         this.onPinchStarted = this.onPinchStarted.bind(this);
+        this.onPinchMoved = this.onPinchMoved.bind(this);
         this.onPinchEnded = this.onPinchEnded.bind(this);
 
         this.el.addEventListener('pinchstarted', this.onPinchStarted);
+        this.el.addEventListener('pinchmoved', this.onPinchMoved);
         this.el.addEventListener('pinchended', this.onPinchEnded);
       },
 
+      getPinchWorldPosition: function (evt, outVec) {
+        // Use exact pinch point between thumb and index finger when provided by WebXR
+        if (evt && evt.detail && evt.detail.position) {
+          outVec.copy(evt.detail.position);
+        } else {
+          // Fallback: offset slightly forward from wrist toward fingers
+          this.el.object3D.getWorldPosition(outVec);
+        }
+      },
+
       onPinchStarted: function (evt) {
+        // Cancel any pending drop if tracking flickered
+        if (this.releaseTimer) {
+          clearTimeout(this.releaseTimer);
+          this.releaseTimer = null;
+        }
+
         const target = this.data.target;
         if (!target || !target.body) return;
 
-        // Get pinch position (fallback to entity world position if detail isn't populated)
-        if (evt.detail && evt.detail.position) {
-          this.handWorldPos.copy(evt.detail.position);
-        } else {
-          this.el.object3D.getWorldPosition(this.handWorldPos);
-        }
-
+        this.getPinchWorldPosition(evt, this.pinchPos);
         target.object3D.getWorldPosition(this.targetWorldPos);
 
-        // Check if hand is close enough to grab the sphere
-        if (this.handWorldPos.distanceTo(this.targetWorldPos) <= this.data.grabDistance) {
+        if (this.pinchPos.distanceTo(this.targetWorldPos) <= this.data.grabDistance) {
           this.isGrabbing = true;
           this.positionHistory = [];
 
-          // Switch physics body to kinematic (type: 2 in Cannon.js) so gravity doesn't pull it while held
-          target.body.type = CANNON.Body.KINEMATIC;
+          // Lock physics body in STATIC mode and disable collisions while held
+          // so Cannon.js doesn't fight manual positioning or collide with the table
+          target.body.type = CANNON.Body.STATIC;
+          target.body.collisionResponse = false;
           target.body.velocity.set(0, 0, 0);
           target.body.angularVelocity.set(0, 0, 0);
 
           if (this.data.hud) {
-            this.data.hud.setAttribute('value', 'Holding Sphere...\nRelease pinch to throw.');
+            this.data.hud.setAttribute('value', 'Holding Sphere...\nSwing and open fingers to throw.');
           }
         }
       },
 
-      tick: function (time, timeDelta) {
+      onPinchMoved: function (evt) {
+        if (!this.isGrabbing) return;
+        // Continuously update the exact pinch point between thumb & index finger
+        this.getPinchWorldPosition(evt, this.pinchPos);
+      },
+
+      tick: function (time) {
         if (!this.isGrabbing) return;
 
         const target = this.data.target;
-        this.el.object3D.getWorldPosition(this.handWorldPos);
+        if (!target || !target.body) return;
 
-        // Sync sphere position and physics body with the hand
-        target.object3D.position.copy(this.handWorldPos);
-        target.body.position.set(this.handWorldPos.x, this.handWorldPos.y, this.handWorldPos.z);
+        // Update both Cannon body and Three.js object so physics sync never snaps it back
+        target.body.position.set(this.pinchPos.x, this.pinchPos.y, this.pinchPos.z);
+        target.object3D.position.copy(this.pinchPos);
 
-        // Record position and timestamp (in seconds) for velocity calculation
+        // Record position history (time in seconds)
+        const now = time / 1000;
         this.positionHistory.push({
-          pos: this.handWorldPos.clone(),
-          time: time / 1000
+          pos: this.pinchPos.clone(),
+          time: now
         });
 
-        // Keep only the last 100ms of movement data for an accurate instantaneous release throw
-        const cutoff = (time / 1000) - 0.1;
+        // Keep last 120ms of motion for smooth velocity calculation
+        const cutoff = now - 0.12;
         while (this.positionHistory.length > 2 && this.positionHistory[0].time < cutoff) {
           this.positionHistory.shift();
         }
@@ -90,33 +102,43 @@
 
       onPinchEnded: function () {
         if (!this.isGrabbing) return;
+
+        // 120ms debounce prevents accidental drops from brief hand-tracking occlusion during a fast throw
+        this.releaseTimer = setTimeout(() => {
+          this.executeThrow();
+        }, 120);
+      },
+
+      executeThrow: function () {
+        if (!this.isGrabbing) return;
         this.isGrabbing = false;
+        this.releaseTimer = null;
 
         const target = this.data.target;
+        if (!target || !target.body) return;
+
         let vx = 0, vy = 0, vz = 0;
 
-        // Calculate velocity vector from the oldest and newest points in our 100ms window
         if (this.positionHistory.length >= 2) {
           const first = this.positionHistory[0];
           const last = this.positionHistory[this.positionHistory.length - 1];
           const dt = last.time - first.time;
 
-          if (dt > 0.001) {
+          if (dt > 0.005) {
             vx = (last.pos.x - first.pos.x) / dt;
             vy = (last.pos.y - first.pos.y) / dt;
             vz = (last.pos.z - first.pos.z) / dt;
           }
         }
 
-        // Restore dynamic physics (type: 1 in Cannon.js) and apply throw velocity
+        // Re-enable dynamic physics and collisions
         target.body.type = CANNON.Body.DYNAMIC;
+        target.body.collisionResponse = true;
         target.body.wakeUp();
         target.body.velocity.set(vx, vy, vz);
 
-        // Calculate scalar speed (magnitude of the velocity vector) in m/s
         const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
 
-        // Display calculations on the 3D HUD
         if (this.data.hud) {
           const output = [
             `Speed: ${speed.toFixed(2)} m/s`,
@@ -130,17 +152,16 @@
 
       remove: function () {
         this.el.removeEventListener('pinchstarted', this.onPinchStarted);
+        this.el.removeEventListener('pinchmoved', this.onPinchMoved);
         this.el.removeEventListener('pinchended', this.onPinchEnded);
       }
     });
 
-    /**
-     * Component: sphere-reset
-     * Automatically resets the sphere back onto the table if it rolls off and hits the floor.
-     */
     AFRAME.registerComponent('sphere-reset', {
       tick: function () {
         if (this.el.object3D.position.y < 0.1 && this.el.body) {
+          this.el.body.type = CANNON.Body.DYNAMIC;
+          this.el.body.collisionResponse = true;
           this.el.body.velocity.set(0, 0, 0);
           this.el.body.angularVelocity.set(0, 0, 0);
           this.el.body.position.set(0, 0.90, -0.55);
@@ -152,13 +173,11 @@
 </head>
 
 <body>
-  <!-- Enable WebXR hand-tracking feature and gravity physics -->
   <a-scene 
     physics="gravity: -9.8; debug: false" 
     webxr="optionalFeatures: hand-tracking;">
 
-    <!-- Environment & Lighting -->
-    <a-sky color="#ffffff"></a-sky>
+    <a-sky color="#111820"></a-sky>
     <a-light type="ambient" color="#BBB"></a-light>
     <a-light type="directional" color="#FFF" intensity="0.6" position="-0.5 1 1"></a-light>
 
@@ -172,7 +191,7 @@
       color="#7BC8A4">
     </a-plane>
 
-    <!-- Table (Top surface is at Y = 0.80m) -->
+    <!-- Table -->
     <a-box 
       id="table"
       static-body 
@@ -183,7 +202,7 @@
       color="#8B5A2B">
     </a-box>
 
-    <!-- Sphere resting on the table (Radius 0.06m -> Center Y = 0.80 + 0.06 = 0.86m) -->
+    <!-- Throwable Sphere -->
     <a-sphere 
       id="throwable-sphere" 
       dynamic-body="mass: 0.5; linearDamping: 0.05; angularDamping: 0.05" 
@@ -193,7 +212,7 @@
       color="#EF2D5E">
     </a-sphere>
 
-    <!-- 3D HUD Board for Velocity Output -->
+    <!-- 3D HUD Board -->
     <a-entity position="0 1.45 -1.3">
       <a-plane width="0.9" height="0.45" color="#111111" opacity="0.85"></a-plane>
       <a-text 
@@ -210,14 +229,12 @@
     <a-entity id="rig" position="0 0 0">
       <a-camera position="0 1.4 0" look-controls wasd-controls></a-camera>
       
-      <!-- Left Hand -->
       <a-entity 
         id="left-hand" 
         hand-tracking-controls="hand: left" 
         hand-thrower="target: #throwable-sphere; hud: #hud-text">
       </a-entity>
 
-      <!-- Right Hand -->
       <a-entity 
         id="right-hand" 
         hand-tracking-controls="hand: right" 
