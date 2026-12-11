@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Week 2 Day 3 - Tuning Game Feel & Spin</title>
+    <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/c-frame/aframe-physics-system@v4.2.2/dist/aframe-physics-system.min.js"></script>
+    
+    <script>
+      AFRAME.registerComponent('throwable', {
+        schema: {
+          power: { type: 'number', default: 1.5 },
+          upwardAssist: { type: 'number', default: 0.35 },
+          spinFactor: { type: 'number', default: 4.0 },
+          grabDistance: { type: 'number', default: 0.12 }
+        },
+
+        init: function () {
+          this.grabbingHand = null;
+          this.history = [];
+          this.handPos = new THREE.Vector3();
+          this.objPos = new THREE.Vector3();
+          this.grabOffset = new THREE.Vector3();
+
+          // Save spawn coordinates so we can reset dropped balls easily
+          this.startPos = this.el.object3D.position.clone();
+
+          this.onPinchStarted = this.onPinchStarted.bind(this);
+          this.onPinchEnded = this.onPinchEnded.bind(this);
+
+          this.el.sceneEl.addEventListener('loaded', () => {
+            const hands = this.el.sceneEl.querySelectorAll('[hand-tracking-controls]');
+            hands.forEach((hand) => {
+              hand.addEventListener('pinchstarted', this.onPinchStarted);
+              hand.addEventListener('pinchended', this.onPinchEnded);
+            });
+          });
+        },
+
+        resetBall: function () {
+          this.grabbingHand = null;
+          this.el.object3D.position.copy(this.startPos);
+          if (this.el.body) {
+            this.el.body.type = CANNON.Body.DYNAMIC;
+            this.el.body.position.set(this.startPos.x, this.startPos.y, this.startPos.z);
+            this.el.body.previousPosition.set(this.startPos.x, this.startPos.y, this.startPos.z);
+            this.el.body.interpolatedPosition.set(this.startPos.x, this.startPos.y, this.startPos.z);
+            this.el.body.velocity.set(0, 0, 0);
+            this.el.body.angularVelocity.set(0, 0, 0);
+            this.el.body.wakeUp();
+          }
+        },
+
+        onPinchStarted: function (evt) {
+          if (this.grabbingHand) return;
+          const pinchPos = evt.detail.position;
+          this.el.object3D.getWorldPosition(this.objPos);
+
+          if (pinchPos.distanceTo(this.objPos) <= this.data.grabDistance) {
+            this.grabbingHand = evt.target;
+            this.history = [];
+            this.grabOffset.subVectors(this.objPos, pinchPos);
+
+            if (this.el.body) {
+              this.el.body.type = CANNON.Body.KINEMATIC;
+              this.el.body.velocity.set(0, 0, 0);
+              this.el.body.angularVelocity.set(0, 0, 0);
+            }
+          }
+        },
+
+        onPinchEnded: function (evt) {
+          if (this.grabbingHand !== evt.target) return;
+          this.grabbingHand = null;
+          this.el.object3D.getWorldPosition(this.objPos);
+
+          if (this.el.body) {
+            this.el.body.type = CANNON.Body.DYNAMIC;
+            this.el.body.position.set(this.objPos.x, this.objPos.y, this.objPos.z);
+            this.el.body.previousPosition.set(this.objPos.x, this.objPos.y, this.objPos.z);
+            this.el.body.interpolatedPosition.set(this.objPos.x, this.objPos.y, this.objPos.z);
+            this.el.body.updateMassProperties();
+            this.el.body.wakeUp();
+          }
+
+          this.applyThrowVelocity();
+        },
+
+        tick: function (time, timeDelta) {
+          if (!this.grabbingHand || timeDelta === 0) return;
+
+          const handControls = this.grabbingHand.components['hand-tracking-controls'];
+          if (handControls && handControls.indexTipPosition) {
+            this.handPos.copy(handControls.indexTipPosition);
+          } else {
+            this.grabbingHand.object3D.getWorldPosition(this.handPos);
+          }
+
+          const targetPos = new THREE.Vector3().addVectors(this.handPos, this.grabOffset);
+          this.el.object3D.position.copy(targetPos);
+
+          if (this.el.body) {
+            this.el.body.position.set(targetPos.x, targetPos.y, targetPos.z);
+            this.el.body.previousPosition.set(targetPos.x, targetPos.y, targetPos.z);
+            this.el.body.interpolatedPosition.set(targetPos.x, targetPos.y, targetPos.z);
+          }
+
+          this.history.push({ pos: targetPos.clone(), dt: timeDelta / 1000 });
+          if (this.history.length > 5) this.history.shift();
+        },
+
+        applyThrowVelocity: function () {
+          if (this.history.length < 2 || !this.el.body) return;
+
+          const first = this.history[0];
+          const last = this.history[this.history.length - 1];
+          const totalTime = this.history.slice(1).reduce((sum, item) => sum + item.dt, 0);
+
+          if (totalTime > 0) {
+            const velocity = new THREE.Vector3()
+              .subVectors(last.pos, first.pos)
+              .divideScalar(totalTime)
+              .multiplyScalar(this.data.power);
+
+            // 1. Add upward arc assist to velocity.y
+            velocity.y += this.data.__________________;
+
+            // 2. Apply linear velocity to the physics body
+            this.el.body.velocity.set(velocity.x, velocity.y, velocity.z);
+
+            // 3. Apply realistic backspin around the X-axis proportional to forward speed (-velocity.z)
+            const spinX = velocity.z * this.data.__________________;
+            this.el.body.__________________.set(spinX, 0, 0);
+          }
+        }
+      });
+
+      // 4. Press 'R' on the keyboard to return all throwable objects back to the desk
+      window.addEventListener('keydown', (evt) => {
+        if (evt.key.toLowerCase() === 'r') {
+          document.querySelectorAll('[throwable]').forEach((el) => {
+            el.components.throwable.__________________();
+          });
+        }
+      });
+    </script>
+  </head>
+  <body>
+    <a-scene webxr="optionalFeatures: hand-tracking;" physics="gravity: -9.8; restitution: 0.35;">
+      <a-sky color="#1b263b"></a-sky>
+      <a-plane position="0 0 -2" rotation="-90 0 0" width="8" height="8" color="#415a77" static-body></a-plane>
+      <a-box position="0 0.72 -0.45" width="1.1" height="0.05" depth="0.5" color="#778da9" static-body></a-box>
+
+      <!-- Hands -->
+      <a-entity id="leftHand" hand-tracking-controls="hand: left; modelStyle: mesh; modelColor: #f1faee;"></a-entity>
+      <a-entity id="rightHand" hand-tracking-controls="hand: right; modelStyle: mesh; modelColor: #f1faee;"></a-entity>
+
+      <!-- Three Different Prop Weights to Test & Compare -->
+      <a-dodecahedron position="-0.25 0.85 -0.42" radius="0.055" color="#f8f9fa"
+                      throwable="power: 1.4; upwardAssist: 0.3; spinFactor: 4.0;" dynamic-body="shape: sphere; mass: 0.2;"></a-dodecahedron>
+
+      <a-sphere position="0 0.85 -0.42" radius="0.07" color="#ff9f1c"
+                throwable="power: 1.6; upwardAssist: 0.45; spinFactor: 5.0;" dynamic-body="shape: sphere; mass: 0.6;"></a-sphere>
+
+      <a-box position="0.25 0.85 -0.42" width="0.09" height="0.09" depth="0.09" color="#e63946"
+             throwable="power: 1.3; upwardAssist: 0.25; spinFactor: 3.0;" dynamic-body="shape: box; mass: 1.2;"></a-box>
+
+      <!-- Hollow Target Bin -->
+      <a-entity id="trashCan" position="0 0 -1.8">
+        <a-box position="0 0.02 0" width="0.45" height="0.04" depth="0.45" color="#2b2d42" static-body></a-box>
+        <a-box position="-0.215 0.22 0" width="0.02" height="0.4" depth="0.45" color="#ef233c" static-body></a-box>
+        <a-box position="0.215 0.22 0" width="0.02" height="0.4" depth="0.45" color="#ef233c" static-body></a-box>
+        <a-box position="0 0.22 -0.215" width="0.45" height="0.4" depth="0.02" color="#d90429" static-body></a-box>
+        <a-box position="0 0.22 0.215" width="0.45" height="0.4" depth="0.02" color="#d90429" static-body></a-box>
+      </a-entity>
+    </a-scene>
+  </body>
+</html>
