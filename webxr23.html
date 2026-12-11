@@ -2,7 +2,7 @@
 <html>
   <head>
     <meta charset="utf-8" />
-    <title>Week 2 Day 3 - Tuning Game Feel & Spin</title>
+    <title>Week 2 Day 3 - Throwable Class (Fixed)</title>
     <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
     <script src="https://cdn.jsdelivr.net/gh/c-frame/aframe-physics-system@v4.2.2/dist/aframe-physics-system.min.js"></script>
     
@@ -12,7 +12,7 @@
           power: { type: 'number', default: 1.5 },
           upwardAssist: { type: 'number', default: 0.35 },
           spinFactor: { type: 'number', default: 4.0 },
-          grabDistance: { type: 'number', default: 0.12 }
+          grabDistance: { type: 'number', default: 0.14 }
         },
 
         init: function () {
@@ -21,9 +21,15 @@
           this.handPos = new THREE.Vector3();
           this.objPos = new THREE.Vector3();
           this.grabOffset = new THREE.Vector3();
-
-          // Save spawn coordinates so we can reset dropped balls easily
           this.startPos = this.el.object3D.position.clone();
+          this.originalMass = 0.5;
+
+          // Capture the physics body's true mass as soon as Cannon creates it
+          this.el.addEventListener('body-loaded', () => {
+            if (this.el.body && this.el.body.mass > 0) {
+              this.originalMass = this.el.body.mass;
+            }
+          });
 
           this.onPinchStarted = this.onPinchStarted.bind(this);
           this.onPinchEnded = this.onPinchEnded.bind(this);
@@ -40,11 +46,16 @@
         resetBall: function () {
           this.grabbingHand = null;
           this.el.object3D.position.copy(this.startPos);
+          this.el.object3D.rotation.set(0, 0, 0);
+
           if (this.el.body) {
+            this.el.body.mass = this.originalMass;
             this.el.body.type = CANNON.Body.DYNAMIC;
+            this.el.body.updateMassProperties();
             this.el.body.position.set(this.startPos.x, this.startPos.y, this.startPos.z);
             this.el.body.previousPosition.set(this.startPos.x, this.startPos.y, this.startPos.z);
             this.el.body.interpolatedPosition.set(this.startPos.x, this.startPos.y, this.startPos.z);
+            this.el.body.quaternion.set(0, 0, 0, 1);
             this.el.body.velocity.set(0, 0, 0);
             this.el.body.angularVelocity.set(0, 0, 0);
             this.el.body.wakeUp();
@@ -53,7 +64,10 @@
 
         onPinchStarted: function (evt) {
           if (this.grabbingHand) return;
+
           const pinchPos = evt.detail.position;
+          if (!pinchPos) return;
+
           this.el.object3D.getWorldPosition(this.objPos);
 
           if (pinchPos.distanceTo(this.objPos) <= this.data.grabDistance) {
@@ -62,6 +76,7 @@
             this.grabOffset.subVectors(this.objPos, pinchPos);
 
             if (this.el.body) {
+              if (this.el.body.mass > 0) this.originalMass = this.el.body.mass;
               this.el.body.type = CANNON.Body.KINEMATIC;
               this.el.body.velocity.set(0, 0, 0);
               this.el.body.angularVelocity.set(0, 0, 0);
@@ -72,14 +87,18 @@
         onPinchEnded: function (evt) {
           if (this.grabbingHand !== evt.target) return;
           this.grabbingHand = null;
+
           this.el.object3D.getWorldPosition(this.objPos);
 
           if (this.el.body) {
+            // Restore mass BEFORE switching back to DYNAMIC so invMass never divides by zero
+            this.el.body.mass = this.originalMass;
             this.el.body.type = CANNON.Body.DYNAMIC;
+            this.el.body.updateMassProperties();
+
             this.el.body.position.set(this.objPos.x, this.objPos.y, this.objPos.z);
             this.el.body.previousPosition.set(this.objPos.x, this.objPos.y, this.objPos.z);
             this.el.body.interpolatedPosition.set(this.objPos.x, this.objPos.y, this.objPos.z);
-            this.el.body.updateMassProperties();
             this.el.body.wakeUp();
           }
 
@@ -87,7 +106,7 @@
         },
 
         tick: function (time, timeDelta) {
-          if (!this.grabbingHand || timeDelta === 0) return;
+          if (!this.grabbingHand || !timeDelta || timeDelta <= 0) return;
 
           const handControls = this.grabbingHand.components['hand-tracking-controls'];
           if (handControls && handControls.indexTipPosition) {
@@ -97,6 +116,11 @@
           }
 
           const targetPos = new THREE.Vector3().addVectors(this.handPos, this.grabOffset);
+
+          if (!Number.isFinite(targetPos.x) || !Number.isFinite(targetPos.y) || !Number.isFinite(targetPos.z)) {
+            return;
+          }
+
           this.el.object3D.position.copy(targetPos);
 
           if (this.el.body) {
@@ -116,30 +140,32 @@
           const last = this.history[this.history.length - 1];
           const totalTime = this.history.slice(1).reduce((sum, item) => sum + item.dt, 0);
 
-          if (totalTime > 0) {
+          if (totalTime > 0.001) {
             const velocity = new THREE.Vector3()
               .subVectors(last.pos, first.pos)
               .divideScalar(totalTime)
               .multiplyScalar(this.data.power);
 
-            // 1. Add upward arc assist to velocity.y
-            velocity.y += this.data.__________________;
+            // Clamp max throw speed (15 m/s) and guard against NaN
+            velocity.clampLength(0, 15);
+            velocity.y += this.data.upwardAssist;
 
-            // 2. Apply linear velocity to the physics body
-            this.el.body.velocity.set(velocity.x, velocity.y, velocity.z);
+            if (Number.isFinite(velocity.x) && Number.isFinite(velocity.y) && Number.isFinite(velocity.z)) {
+              this.el.body.velocity.set(velocity.x, velocity.y, velocity.z);
 
-            // 3. Apply realistic backspin around the X-axis proportional to forward speed (-velocity.z)
-            const spinX = velocity.z * this.data.__________________;
-            this.el.body.__________________.set(spinX, 0, 0);
+              const spinX = velocity.z * this.data.spinFactor;
+              if (Number.isFinite(spinX)) {
+                this.el.body.angularVelocity.set(spinX, 0, 0);
+              }
+            }
           }
         }
       });
 
-      // 4. Press 'R' on the keyboard to return all throwable objects back to the desk
       window.addEventListener('keydown', (evt) => {
         if (evt.key.toLowerCase() === 'r') {
           document.querySelectorAll('[throwable]').forEach((el) => {
-            el.components.throwable.__________________();
+            el.components.throwable.resetBall();
           });
         }
       });
@@ -155,7 +181,7 @@
       <a-entity id="leftHand" hand-tracking-controls="hand: left; modelStyle: mesh; modelColor: #f1faee;"></a-entity>
       <a-entity id="rightHand" hand-tracking-controls="hand: right; modelStyle: mesh; modelColor: #f1faee;"></a-entity>
 
-      <!-- Three Different Prop Weights to Test & Compare -->
+      <!-- Three Throwable Props -->
       <a-dodecahedron position="-0.25 0.85 -0.42" radius="0.055" color="#f8f9fa"
                       throwable="power: 1.4; upwardAssist: 0.3; spinFactor: 4.0;" dynamic-body="shape: sphere; mass: 0.2;"></a-dodecahedron>
 
